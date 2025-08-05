@@ -13,13 +13,26 @@ def run_onboarding_test() -> bool:
 
     typer.echo("\n🧪 Onboarding Test")
     typer.echo("Before we start, let's practice the ranking format!")
+
+    typer.echo("\nOptions:")
+    for i, option in enumerate(ONBOARDING_TEST_OPTIONS, 1):
+        typer.echo(f"  {i}. {option}")
+
     typer.echo(
-        f"Options: {', '.join(f'{i + 1}. {opt}' for i, opt in enumerate(ONBOARDING_TEST_OPTIONS))}"
+        "\nPlease rank these items where Apple and Cherry should be tied, then Banana."
     )
-    typer.echo(
-        "Please rank these items where Apple and Cherry should be tied, then Banana."
-    )
-    typer.echo("Expected format: 1,3 2")
+
+    # Add detailed explanation of the ranking format
+    typer.echo("\n📝 How to format your ranking:")
+    typer.echo("• Use numbers corresponding to the options (1, 2, 3, etc.)")
+    typer.echo("• Separate different ranks with spaces")
+    typer.echo("• Use commas to group items with the same rank (ties)")
+    typer.echo("• Each option number must appear exactly once")
+    typer.echo("\n💡 Examples:")
+    typer.echo("  • '1 2 3' = Option 1 first, Option 2 second, Option 3 third")
+    typer.echo("  • '1,2 3' = Options 1 and 2 tied for first, Option 3 second")
+    typer.echo("  • '1 2,3' = Option 1 first, Options 2 and 3 tied for second")
+    typer.echo("\n🎯 Your task: Rank Apple and Cherry as tied, then Banana")
 
     while True:
         try:
@@ -38,7 +51,6 @@ def run_onboarding_test() -> bool:
                     return True
                 else:
                     typer.echo("❌ That's not the expected answer. Try again!")
-                    typer.echo(f"Expected: {ONBOARDING_EXPECTED_ANSWER}")
             else:
                 typer.echo("❌ Invalid ranking format. Please try again!")
 
