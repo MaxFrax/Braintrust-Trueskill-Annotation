@@ -1,0 +1,9 @@
+# Braintrust TrueSkill Configuration
+# This file configures experiments and other non-sensitive settings
+# For API key, use .env file (see .env.template)
+
+experiments:
+  - "experiment_1"
+  - "experiment_2"
+  - "user_ranking_test"
+  - "skill_comparison_analysis"

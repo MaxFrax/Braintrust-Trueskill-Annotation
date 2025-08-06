@@ -4,6 +4,7 @@ import typer
 
 from .core import format_ranking_display, parse_ranking_input, validate_ranking
 from .onboarding import run_onboarding_test
+from .settings import get_settings
 
 app = typer.Typer(
     name="braintrust-trueskill",
@@ -46,7 +47,11 @@ def display_ranking(options: list[str], ranking: list[list[int]]) -> None:
 
 
 @app.command()
-def rank() -> None:
+def rank(
+    config_path: str = typer.Option(
+        "config.yaml", "--config", "-c", help="Path to the YAML configuration file"
+    ),
+) -> None:
     """Rank a list of options with support for ties."""
     # Run onboarding test first
     if not run_onboarding_test():
@@ -91,6 +96,31 @@ def version() -> None:
     from . import __version__
 
     typer.echo(f"braintrust-trueskill version: {__version__}")
+
+
+@app.command()
+def config(
+    config_path: str = typer.Option(
+        "config.yaml", "--config", "-c", help="Path to the YAML configuration file"
+    ),
+) -> None:
+    """Show current Braintrust configuration."""
+    try:
+        settings = get_settings(config_path)
+        typer.echo("🔧 Braintrust Configuration:")
+        typer.echo(f"Config file: {config_path}")
+        typer.echo(f"Settings: {settings}")
+        if settings.experiments:
+            typer.echo("📊 Configured experiments:")
+            for i, exp in enumerate(settings.experiments, 1):
+                typer.echo(f"  {i}. {exp}")
+        else:
+            typer.echo("📊 No experiments configured")
+    except Exception as e:
+        typer.echo(f"❌ Error loading configuration from {config_path}: {e}")
+        typer.echo(
+            "💡 Make sure to set BRAINTRUST_API_KEY environment variable or create a .env file"
+        )
 
 
 def main() -> None:
