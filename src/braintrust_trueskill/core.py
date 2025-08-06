@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import trueskill  # type: ignore
 from pydantic import BaseModel, Field
 
 
@@ -68,6 +69,64 @@ class RankingSession(BaseModel):
         with filepath.open("r") as f:
             data = f.read()
         return cls.model_validate_json(data)
+
+    def calculate_trueskill_ratings(self) -> dict[str, trueskill.Rating]:
+        """
+        Calculate TrueSkill ratings for all experiments based on the rankings.
+
+        Returns:
+            Dictionary mapping experiment names to their TrueSkill ratings.
+        """
+        # Initialize ratings for all experiments
+        ratings = {exp: trueskill.Rating() for exp in self.experiments}
+
+        # Process each ranking to update TrueSkill ratings
+        for ranking_data in self.rankings.values():
+            # Convert ranking data to the format expected by TrueSkill
+            # TrueSkill expects teams in order of performance (best to worst)
+            teams = []
+            ranks = []
+
+            for rank, group in enumerate(ranking_data.ranking):
+                for exp_idx in group:
+                    experiment_name = ranking_data.experiments[
+                        exp_idx - 1
+                    ]  # Convert to 0-based
+                    teams.append([ratings[experiment_name]])
+                    ranks.append(rank)  # Same rank for tied experiments
+
+            # Update ratings based on this ranking
+            new_ratings = trueskill.rate(teams, ranks)
+
+            # Update the ratings dictionary
+            team_idx = 0
+            for rank_group in ranking_data.ranking:
+                for exp_idx in rank_group:
+                    experiment_name = ranking_data.experiments[exp_idx - 1]
+                    ratings[experiment_name] = new_ratings[team_idx][0]
+                    team_idx += 1
+
+        return ratings
+
+    def get_trueskill_leaderboard(self) -> list[tuple[str, trueskill.Rating, float]]:
+        """
+        Get experiments ranked by TrueSkill rating.
+
+        Returns:
+            List of tuples (experiment_name, rating, skill_estimate) sorted by skill.
+        """
+        ratings = self.calculate_trueskill_ratings()
+
+        # Sort by skill estimate (mu - 3*sigma for conservative estimate)
+        leaderboard = []
+        for exp_name, rating in ratings.items():
+            conservative_skill = rating.mu - 3 * rating.sigma
+            leaderboard.append((exp_name, rating, conservative_skill))
+
+        # Sort by conservative skill estimate (higher is better)
+        leaderboard.sort(key=lambda x: x[2], reverse=True)
+
+        return leaderboard
 
 
 def parse_ranking_input(input_str: str, num_options: int) -> list[list[int]]:

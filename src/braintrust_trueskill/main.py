@@ -65,6 +65,9 @@ def rank(
     limit: int = typer.Option(
         default=20, help="Limit the number of common inputs to rank"
     ),
+    rankings_file: str = typer.Option(
+        "rankings.json", "--rankings-file", "-r", help="File to save rankings data"
+    ),
 ) -> None:
     """Rank outputs from different experiments for common inputs."""
     # Run onboarding test first
@@ -80,15 +83,62 @@ def rank(
         typer.echo("❌ No common inputs found across experiments.")
         raise typer.Exit(1)
 
-    # Create ranking session to store all rankings for later TrueSkill processing
-    ranking_session = RankingSession(experiments=settings.experiments)
+    # Check if rankings file already exists and offer to resume
+    from pathlib import Path
+
+    rankings_path = Path(rankings_file)
+    ranking_session = None
+    start_from_index = 0
+
+    if rankings_path.exists():
+        try:
+            existing_session = RankingSession.load_from_file(rankings_file)
+            if existing_session.experiments == settings.experiments:
+                resume = typer.confirm(
+                    f"📂 Found existing rankings file with {len(existing_session.rankings)} completed rankings. "
+                    f"Resume from where you left off?"
+                )
+                if resume:
+                    ranking_session = existing_session
+                    # Find which inputs have already been completed
+                    completed_inputs = set(ranking_session.rankings.keys())
+                    start_from_index = len(
+                        [
+                            inp
+                            for inp in common_inputs_list[:limit]
+                            if inp in completed_inputs
+                        ]
+                    )
+                    typer.echo(
+                        f"🔄 Resuming from input {start_from_index + 1}/{min(limit, len(common_inputs_list))}"
+                    )
+                else:
+                    typer.echo("🆕 Starting fresh ranking session...")
+            else:
+                typer.echo(
+                    "⚠️  Existing rankings file has different experiments. Starting fresh..."
+                )
+        except Exception as e:
+            typer.echo(
+                f"⚠️  Could not load existing rankings file: {e}. Starting fresh..."
+            )
+
+    # Create new session if not resuming
+    if ranking_session is None:
+        ranking_session = RankingSession(experiments=settings.experiments)
 
     typer.echo(f"\n📋 Ranking Outputs from {len(settings.experiments)} Experiments")
     typer.echo(f"Experiments: {', '.join(settings.experiments)}")
     typer.echo(f"Processing {min(limit, len(common_inputs_list))} common inputs...\n")
 
-    # Process each common input (up to limit)
+    # Process each common input (up to limit), skipping already completed ones
     for input_idx, common_input in enumerate(common_inputs_list[:limit], 1):
+        # Skip if this input has already been ranked (when resuming)
+        if common_input in ranking_session.rankings:
+            typer.echo(
+                f"⏭️  Skipping input {input_idx}/{min(limit, len(common_inputs_list))} (already completed)"
+            )
+            continue
         typer.echo(f"{'=' * 60}")
         typer.echo(f"Input {input_idx}/{min(limit, len(common_inputs_list))}")
         typer.echo(f"{'=' * 60}")
@@ -154,6 +204,16 @@ def rank(
                         ranking=original_ranking,  # Converted back to original order
                     )
                     ranking_session.add_ranking(ranking_data)
+
+                    # Save progress incrementally after each ranking
+                    try:
+                        ranking_session.save_to_file(rankings_file)
+                        typer.echo(
+                            f"💾 Progress saved ({len(ranking_session.rankings)} rankings completed)"
+                        )
+                    except Exception as e:
+                        typer.echo(f"⚠️  Warning: Could not save progress: {e}")
+
                     break
                 else:
                     typer.echo(f"❌ {message}")
@@ -165,20 +225,46 @@ def rank(
 
         typer.echo("")
 
-    # Display summary
-    typer.echo(f"🎉 Completed ranking for {len(ranking_session.rankings)} inputs!")
-    typer.echo("💾 Rankings stored for TrueSkill processing...")
+    # Final save and summary
+    typer.echo("🎉 Completed ranking session!")
+    typer.echo(f"📊 Total rankings: {len(ranking_session.rankings)} inputs")
 
-    # TODO: In the future, we'll use these rankings for TrueSkill algorithm
-    # For now, just show a summary
-    typer.echo("\n📈 Summary:")
-    for input_text, ranking_data in ranking_session.rankings.items():
-        typer.echo(f"• {input_text[:50]}{'...' if len(input_text) > 50 else ''}")
-        typer.echo(f"  Ranking: {ranking_data.ranking}")
+    # Ensure final save (in case of any issues during incremental saves)
+    try:
+        ranking_session.save_to_file(rankings_file)
+        typer.echo(f"✅ All rankings saved to {rankings_file}")
+    except Exception as e:
+        typer.echo(f"❌ Error saving final rankings: {e}")
+        raise typer.Exit(1) from e
 
-    # Show experiment performance summary
+    # Calculate TrueSkill ratings
+    typer.echo("\n🧮 Calculating TrueSkill ratings...")
+    try:
+        leaderboard = ranking_session.get_trueskill_leaderboard()
+
+        typer.echo("\n🏆 Final TrueSkill Leaderboard:")
+        typer.echo("=" * 80)
+        typer.echo(
+            f"{'Rank':<6} {'Experiment':<30} {'Rating (μ±σ)':<20} {'Conservative':<15}"
+        )
+        typer.echo("-" * 80)
+
+        for rank, (exp_name, rating, conservative_skill) in enumerate(leaderboard, 1):
+            typer.echo(
+                f"{rank:<6} {exp_name:<30} "
+                f"{rating.mu:.2f}±{rating.sigma:.2f}{'':>6} {conservative_skill:.2f}"
+            )
+
+        typer.echo("=" * 80)
+        typer.echo("💡 Conservative skill = μ - 3σ (lower bound with 99.7% confidence)")
+
+    except Exception as e:
+        typer.echo(f"❌ Error calculating TrueSkill ratings: {e}")
+        # Still show basic summary even if TrueSkill fails
+
+    # Show basic experiment performance summary
     experiment_rankings = ranking_session.get_all_experiment_rankings()
-    typer.echo("\n🏆 Experiment Performance Summary:")
+    typer.echo("\n📊 Basic Performance Summary:")
     for experiment, ranks in experiment_rankings.items():
         if ranks:
             avg_rank = sum(ranks) / len(ranks)
@@ -187,8 +273,6 @@ def rank(
             )
         else:
             typer.echo(f"• {experiment}: No rankings")
-
-    # Note: ranking_session is now stored and available for future TrueSkill processing
 
 
 @app.command()
@@ -216,6 +300,114 @@ def common_inputs(
         typer.echo(
             f"\n... and {total_count - limit} more inputs (use --limit to show more)"
         )
+
+
+@app.command()
+def progress(
+    rankings_file: str = typer.Option(
+        "rankings.json", "--rankings-file", "-r", help="Rankings file to check progress"
+    ),
+    config_path: str = typer.Option(
+        "config.yaml", "--config", "-c", help="Path to the YAML configuration file"
+    ),
+    limit: int = typer.Option(default=20, help="Limit used for the ranking session"),
+) -> None:
+    """Show progress of current ranking session."""
+    from pathlib import Path
+
+    rankings_path = Path(rankings_file)
+    if not rankings_path.exists():
+        typer.echo(f"❌ No rankings file found at {rankings_file}")
+        typer.echo("💡 Run 'braintrust-trueskill rank' to start a ranking session")
+        raise typer.Exit(1)
+
+    try:
+        # Load current session
+        ranking_session = RankingSession.load_from_file(rankings_file)
+
+        # Get settings to check total inputs
+        settings = get_settings(config_path)
+        common_inputs_list = get_common_inputs(settings.experiments)
+        total_inputs = min(limit, len(common_inputs_list))
+        completed_count = len(ranking_session.rankings)
+
+        typer.echo("📊 Ranking Progress Report")
+        typer.echo("=" * 50)
+        typer.echo(f"📁 File: {rankings_file}")
+        typer.echo(f"🧪 Experiments: {len(ranking_session.experiments)}")
+        typer.echo(f"✅ Completed: {completed_count}/{total_inputs} inputs")
+        typer.echo(f"📈 Progress: {(completed_count / total_inputs * 100):.1f}%")
+
+        if completed_count < total_inputs:
+            remaining = total_inputs - completed_count
+            typer.echo(f"⏳ Remaining: {remaining} inputs")
+            typer.echo("💡 Run 'braintrust-trueskill rank' to continue")
+        else:
+            typer.echo("🎉 All inputs completed!")
+            typer.echo(
+                "💡 Run 'braintrust-trueskill show-rankings' to see TrueSkill results"
+            )
+
+        # Show completed inputs
+        if completed_count > 0:
+            typer.echo("\n📝 Completed inputs:")
+            for i, input_text in enumerate(ranking_session.rankings.keys(), 1):
+                preview = (
+                    input_text[:60] + "..." if len(input_text) > 60 else input_text
+                )
+                typer.echo(f"  {i}. {preview}")
+
+    except Exception as e:
+        typer.echo(f"❌ Error reading rankings file: {e}")
+        raise typer.Exit(1) from e
+
+
+@app.command()
+def show_rankings(
+    rankings_file: str = typer.Option(
+        "rankings.json", "--rankings-file", "-r", help="Saved rankings file to load"
+    ),
+) -> None:
+    """Load and display TrueSkill rankings from a saved file."""
+    try:
+        # Load ranking session from file
+        typer.echo(f"📂 Loading rankings from {rankings_file}...")
+        ranking_session = RankingSession.load_from_file(rankings_file)
+
+        typer.echo(f"✅ Loaded {len(ranking_session.rankings)} rankings")
+
+        # Calculate and display TrueSkill leaderboard
+        typer.echo("\n🧮 Calculating TrueSkill ratings...")
+        leaderboard = ranking_session.get_trueskill_leaderboard()
+
+        typer.echo("\n🏆 TrueSkill Leaderboard:")
+        typer.echo("=" * 80)
+        typer.echo(
+            f"{'Rank':<6} {'Experiment':<30} {'Rating (μ±σ)':<20} {'Conservative':<15}"
+        )
+        typer.echo("-" * 80)
+
+        for rank, (exp_name, rating, conservative_skill) in enumerate(leaderboard, 1):
+            typer.echo(
+                f"{rank:<6} {exp_name:<30} "
+                f"{rating.mu:.2f}±{rating.sigma:.2f}{'':>6} {conservative_skill:.2f}"
+            )
+
+        typer.echo("=" * 80)
+        typer.echo("💡 Conservative skill = μ - 3σ (lower bound with 99.7% confidence)")
+
+        # Show basic stats
+        typer.echo(
+            f"\n📊 Summary: {len(ranking_session.experiments)} experiments, {len(ranking_session.rankings)} inputs ranked"
+        )
+
+    except FileNotFoundError:
+        typer.echo(f"❌ Rankings file not found: {rankings_file}")
+        typer.echo("💡 Run 'braintrust-trueskill rank' first to generate rankings")
+        raise typer.Exit(1) from None
+    except Exception as e:
+        typer.echo(f"❌ Error loading rankings: {e}")
+        raise typer.Exit(1) from e
 
 
 @app.command()
