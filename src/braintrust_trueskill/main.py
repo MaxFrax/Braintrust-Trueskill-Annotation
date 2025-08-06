@@ -1,9 +1,17 @@
 """Main CLI module for braintrust-trueskill."""
 
+import random
+
 import typer
 
-from .braintrust_utils import get_common_inputs
-from .core import format_ranking_display, parse_ranking_input, validate_ranking
+from .braintrust_utils import get_common_inputs, get_outputs
+from .core import (
+    RankingData,
+    RankingSession,
+    format_ranking_display,
+    parse_ranking_input,
+    validate_ranking,
+)
 from .onboarding import run_onboarding_test
 from .settings import get_settings
 
@@ -22,7 +30,9 @@ def run_ranking_logic(
         ranking = parse_ranking_input(user_input, len(options))
 
         if validate_ranking(ranking, len(options)):
-            formatted_result = format_ranking_display(options, ranking)
+            # Create anonymous labels for display instead of showing actual options
+            anonymous_options = [f"Output {i}" for i in range(1, len(options) + 1)]
+            formatted_result = format_ranking_display(anonymous_options, ranking)
             return True, "Ranking successful", formatted_result
         else:
             return (
@@ -52,43 +62,133 @@ def rank(
     config_path: str = typer.Option(
         "config.yaml", "--config", "-c", help="Path to the YAML configuration file"
     ),
+    limit: int = typer.Option(
+        default=20, help="Limit the number of common inputs to rank"
+    ),
 ) -> None:
-    """Rank a list of options with support for ties."""
+    """Rank outputs from different experiments for common inputs."""
     # Run onboarding test first
     if not run_onboarding_test():
         typer.echo("Onboarding test failed. Exiting.")
         raise typer.Exit(1)
 
-    # Main ranking with mocked data
-    options = ["Option A", "Option B", "Option C", "Option D"]
+    # Load settings and get common inputs
+    settings = get_settings(config_path)
+    common_inputs_list = get_common_inputs(settings.experiments)
 
-    typer.echo("\n📋 Main Ranking")
-    typer.echo("Now rank the following options:")
-    for i, option in enumerate(options, 1):
-        typer.echo(f"{i}. {option}")
+    if not common_inputs_list:
+        typer.echo("❌ No common inputs found across experiments.")
+        raise typer.Exit(1)
 
-    typer.echo("\nEnter your ranking using the format:")
-    typer.echo("• Space-separated groups: 1 2 3 4")
-    typer.echo(
-        "• Use commas for ties: 1,3 2 4 (Option 1 and 3 tied, then Option 2, then Option 4)"
-    )
+    # Create ranking session to store all rankings for later TrueSkill processing
+    ranking_session = RankingSession(experiments=settings.experiments)
 
-    while True:
+    typer.echo(f"\n📋 Ranking Outputs from {len(settings.experiments)} Experiments")
+    typer.echo(f"Experiments: {', '.join(settings.experiments)}")
+    typer.echo(f"Processing {min(limit, len(common_inputs_list))} common inputs...\n")
+
+    # Process each common input (up to limit)
+    for input_idx, common_input in enumerate(common_inputs_list[:limit], 1):
+        typer.echo(f"{'=' * 60}")
+        typer.echo(f"Input {input_idx}/{min(limit, len(common_inputs_list))}")
+        typer.echo(f"{'=' * 60}")
+        typer.echo(f"📝 Query: {common_input}")
+        typer.echo("")
+
+        # Get outputs for this input from all experiments
         try:
-            user_input = typer.prompt("Your ranking")
-            success, message, formatted_result = run_ranking_logic(options, user_input)
+            outputs = get_outputs(common_input)
+        except AssertionError as e:
+            typer.echo(f"❌ Error getting outputs: {e}")
+            continue
 
-            if success and formatted_result:
-                for line in formatted_result:
-                    typer.echo(line)
-                break
-            else:
-                typer.echo(f"❌ {message}")
+        # Create randomized order to prevent bias
+        original_indices = list(range(len(outputs)))
+        randomized_indices = original_indices.copy()
+        random.shuffle(randomized_indices)
 
-        except ValueError:
+        # Create mapping from randomized position to original experiment
+        randomized_outputs = [outputs[i] for i in randomized_indices]
+
+        # Display outputs without experiment names (anonymized)
+        typer.echo("📊 Outputs to rank:")
+        for i, output in enumerate(randomized_outputs, 1):
+            typer.echo(f"\n{i}. {output}")
+
+        typer.echo("\n" + "─" * 40)
+        typer.echo("🏆 Rank these outputs from best to worst:")
+        typer.echo("• Space-separated groups: 1 2 3 4")
+        typer.echo(
+            "• Use commas for ties: 1,3 2 4 (outputs 1 and 3 tied, then 2, then 4)"
+        )
+
+        # Get user ranking for this input
+        while True:
+            try:
+                user_input = typer.prompt("Your ranking")
+                success, message, formatted_result = run_ranking_logic(
+                    randomized_outputs, user_input
+                )
+
+                if success and formatted_result:
+                    typer.echo("\n✅ Ranking recorded:")
+                    for line in formatted_result:
+                        typer.echo(line)
+
+                    # Convert randomized ranking back to original experiment order
+                    ranking = parse_ranking_input(user_input, len(settings.experiments))
+                    original_ranking = []
+                    for rank_group in ranking:
+                        original_group = []
+                        for randomized_pos in rank_group:
+                            # Map from randomized position to original position
+                            original_pos = randomized_indices[randomized_pos - 1] + 1
+                            original_group.append(original_pos)
+                        original_ranking.append(original_group)
+
+                    # Store the ranking using original experiment order
+                    ranking_data = RankingData(
+                        input_text=common_input,
+                        outputs=outputs,  # Original order
+                        experiments=settings.experiments,  # Original order
+                        ranking=original_ranking,  # Converted back to original order
+                    )
+                    ranking_session.add_ranking(ranking_data)
+                    break
+                else:
+                    typer.echo(f"❌ {message}")
+
+            except ValueError:
+                typer.echo(
+                    "❌ Invalid input format. Please use numbers separated by spaces and commas for ties."
+                )
+
+        typer.echo("")
+
+    # Display summary
+    typer.echo(f"🎉 Completed ranking for {len(ranking_session.rankings)} inputs!")
+    typer.echo("💾 Rankings stored for TrueSkill processing...")
+
+    # TODO: In the future, we'll use these rankings for TrueSkill algorithm
+    # For now, just show a summary
+    typer.echo("\n📈 Summary:")
+    for input_text, ranking_data in ranking_session.rankings.items():
+        typer.echo(f"• {input_text[:50]}{'...' if len(input_text) > 50 else ''}")
+        typer.echo(f"  Ranking: {ranking_data.ranking}")
+
+    # Show experiment performance summary
+    experiment_rankings = ranking_session.get_all_experiment_rankings()
+    typer.echo("\n🏆 Experiment Performance Summary:")
+    for experiment, ranks in experiment_rankings.items():
+        if ranks:
+            avg_rank = sum(ranks) / len(ranks)
             typer.echo(
-                "❌ Invalid input format. Please use numbers separated by spaces and commas for ties."
+                f"• {experiment}: Average rank {avg_rank:.2f} ({len(ranks)} rankings)"
             )
+        else:
+            typer.echo(f"• {experiment}: No rankings")
+
+    # Note: ranking_session is now stored and available for future TrueSkill processing
 
 
 @app.command()

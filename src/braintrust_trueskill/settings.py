@@ -44,6 +44,11 @@ class BraintrustSettings(BaseSettings):
         description="Key to use for the input if it is a dictionary",
     )
 
+    output_key: str | None = Field(
+        default="output",
+        description="Key to use for the output if it is a dictionary",
+    )
+
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, v: SecretStr) -> SecretStr:
