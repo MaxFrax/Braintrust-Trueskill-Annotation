@@ -2,6 +2,7 @@
 
 import typer
 
+from .braintrust_utils import get_common_inputs
 from .core import format_ranking_display, parse_ranking_input, validate_ranking
 from .onboarding import run_onboarding_test
 from .settings import get_settings
@@ -88,6 +89,33 @@ def rank(
             typer.echo(
                 "❌ Invalid input format. Please use numbers separated by spaces and commas for ties."
             )
+
+
+@app.command()
+def common_inputs(
+    config_path: str = typer.Option(
+        "config.yaml", "--config", "-c", help="Path to the YAML configuration file"
+    ),
+    limit: int = typer.Option(
+        default=20,
+        help="Limit the number of common inputs to show",
+    ),
+) -> None:
+    """Show common inputs for a list of experiments."""
+
+    settings = get_settings(config_path)
+    common_inputs = get_common_inputs(settings.experiments)
+    total_count = len(common_inputs)
+
+    typer.echo(f"\n📋 Common inputs ({total_count} total):")
+
+    for i, input_text in enumerate(common_inputs[:limit], 1):
+        typer.echo(f"{i}. {input_text}")
+
+    if total_count > limit:
+        typer.echo(
+            f"\n... and {total_count - limit} more inputs (use --limit to show more)"
+        )
 
 
 @app.command()

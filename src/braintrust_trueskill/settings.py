@@ -34,6 +34,16 @@ class BraintrustSettings(BaseSettings):
         description="List of experiment names",
     )
 
+    project_name: str = Field(
+        default="",
+        description="Braintrust project name",
+    )
+
+    input_key: str | None = Field(
+        default="input",
+        description="Key to use for the input if it is a dictionary",
+    )
+
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, v: SecretStr) -> SecretStr:

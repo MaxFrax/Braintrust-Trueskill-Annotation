@@ -47,7 +47,7 @@ clean:
 
 # Development
 run:
-	uv run -m braintrust_trueskill.main
+	uv run -m src.braintrust_trueskill.main
 
 # Quick development setup
 setup: sync
